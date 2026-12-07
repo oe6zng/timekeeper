@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zeitwaage per Mikrofon</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Plan: Messgerät, eine Spalte, große Ganganzeige oben, darunter Kennwerte, Streifen, Verlauf, Bedienung. */
+:root{--bg:#f2f5f4;--surface:#fff;--ink:#16201d;--muted:#5d6a66;--line:#d3dad7;--accent:#0b7566;--tock:#b25218;--warn:#a8590a;--good:#19704a;
+--body:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0f1514;--surface:#172019;--ink:#e5ece9;--muted:#93a19c;--line:#2a3632;--accent:#41c5af;--tock:#f0985c;--warn:#f0b35c;--good:#62d39a}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0f1514;--surface:#172019;--ink:#e5ece9;--muted:#93a19c;--line:#2a3632;--accent:#41c5af;--tock:#f0985c;--warn:#f0b35c;--good:#62d39a}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:400 15px/1.45 var(--body)}
+main{max-width:720px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:14px}
+h1,h2{margin:0;text-wrap:balance}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+button,select,input{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+
+<style>
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:20px;font-weight:600}
+.pill{font-size:13px;font-weight:500;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+.pill[data-s="good"]{color:var(--good);border-color:var(--good)}
+.pill[data-s="warn"]{color:var(--warn);border-color:var(--warn)}
+</style>
+<header>
+  <h1>Zeitwaage per Mikrofon</h1>
+  <span class="pill" id="status" data-s="">Bereit</span>
+</header>
+
+<style>
+.read{display:flex;flex-direction:column;gap:2px}
+.read .lbl{font-size:13px;color:var(--muted)}
+#rate{font-size:46px;line-height:1.1;font-weight:500;color:var(--accent)}
+#rate small{font-size:18px;color:var(--muted);font-weight:400}
+#rateSub{font-size:13px;color:var(--muted)}
+#src{font-size:13px;color:var(--warn);margin-top:6px}
+#src:empty{display:none}
+</style>
+<section class="card read" aria-live="polite">
+  <span class="lbl">Gang, letzte 30 Sekunden (+ geht vor, − geht nach)</span>
+  <span class="num" id="rate">–</span>
+  <span class="num" id="rateSub">&nbsp;</span>
+  <span id="src"></span>
+</section>
+
+<style>
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media (min-width:600px){.tiles{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.tile{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.tile .lbl{font-size:12px;color:var(--muted)}
+.tile .val{font-size:19px;font-weight:500}
+.tile .sub{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+</style>
+<section class="tiles">
+  <div class="tile"><span class="lbl">Mittel seit Start</span><span class="val num" id="mean">–</span><span class="sub num" id="meanSub">&nbsp;</span></div>
+  <div class="tile"><span class="lbl">Schlagzahl</span><span class="val num" id="bph">–</span><span class="sub" id="bphSub">&nbsp;</span></div>
+  <div class="tile"><span class="lbl">Abfallfehler</span><span class="val num" id="beat">–</span><span class="sub">Tick gegen Tack</span></div>
+  <div class="tile"><span class="lbl">Signal</span><span class="val num" id="sig">–</span><span class="sub num" id="sigSub">&nbsp;</span></div>
+</section>
+
+<style>
+.chart h2{font-size:14px;font-weight:600;margin-bottom:2px}
+.chart p{margin:0 0 8px;font-size:12px;color:var(--muted)}
+canvas{display:block;width:100%;border-radius:6px}
+#strip{height:150px}
+#long{height:170px}
+.key{display:inline-block;width:9px;height:9px;border-radius:50%;margin:0 3px 0 8px;vertical-align:baseline}
+</style>
+<section class="card chart">
+  <h2>Streifen</h2>
+  <p>Abweichung jedes Ticks vom Sollraster, letzte 60 s. Steigt die Spur, geht die Uhr vor.
+    <span class="key" style="background:var(--accent)"></span>Tick<span class="key" style="background:var(--tock)"></span>Tack</p>
+  <canvas id="strip" role="img" aria-label="Streifendiagramm der Tick-Abweichungen"></canvas>
+</section>
+<section class="card chart">
+  <h2>Gangverlauf</h2>
+  <p>Ein Punkt je 10 Sekunden, in Sekunden pro Tag.</p>
+  <canvas id="long" role="img" aria-label="Gangverlauf über die Messdauer"></canvas>
+</section>
+
+<style>
+.ctl{display:flex;flex-direction:column;gap:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.btn{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:9px 14px;font-weight:500;cursor:pointer}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--surface)}
+.btn:disabled{opacity:.45;cursor:default}
+label.btn{display:inline-block}
+label.btn input{position:absolute;opacity:0;width:1px;height:1px}
+label.btn:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.fld{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--muted)}
+.fld select,.fld input{border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:8px 10px;color:var(--ink);min-width:0}
+#msg{font-size:13px;color:var(--warn);margin:0}
+#msg:empty{display:none}
+details summary{cursor:pointer;font-weight:500}
+details .in{display:flex;flex-direction:column;gap:10px;margin-top:10px;font-size:13px}
+details p{margin:0;color:var(--muted)}
+#sys{color:var(--ink)}
+</style>
+<section class="card ctl">
+  <div class="row">
+    <button class="btn pri" id="bLive" type="button">Mikrofon starten</button>
+    <label class="btn" for="fIn">Aufnahme laden<input type="file" id="fIn" accept="audio/*"></label>
+    <button class="btn" id="bStop" type="button" disabled>Stopp</button>
+  </div>
+  <p id="msg" role="alert"></p>
+  <label class="fld" for="selBph">Schlagzahl (gilt ab dem nächsten Start)
+    <select id="selBph">
+      <option value="0">Automatisch erkennen</option>
+      <option value="14400">14 400 A/h</option>
+      <option value="18000">18 000 A/h</option>
+      <option value="19800">19 800 A/h</option>
+      <option value="21600">21 600 A/h</option>
+      <option value="25200">25 200 A/h</option>
+      <option value="28800">28 800 A/h</option>
+      <option value="36000">36 000 A/h</option>
+      <option value="3600">Sekundentick (Quarzuhr, GPS-PPS)</option>
+    </select>
+  </label>
+  <details>
+    <summary>Kalibrierung des Audio-Takts</summary>
+    <div class="in">
+      <p>Der Quarz des Aufnahmegeräts ist die Zeitbasis. 1 ppm Fehler verfälscht den Gang um 0,086 s/Tag. Positiv heißt: der Audio-Takt läuft zu schnell.</p>
+      <label class="fld" for="cal">Korrektur in ppm
+        <input type="number" id="cal" step="0.1" value="0" inputmode="decimal">
+      </label>
+      <div class="row">
+        <button class="btn" id="bRef" type="button">Laufende Quelle als Referenz setzen</button>
+        <button class="btn" id="bSys" type="button" disabled>Systemuhr-Schätzung übernehmen</button>
+      </div>
+      <p>Referenz setzen: eine genaue Quelle messen (GPS-Sekundenpuls als Klick, Schlagzahl „Sekundentick“), dann wird die Korrektur so gestellt, dass ihr Gang null ist.</p>
+      <p class="num" id="sys">Systemuhr-Vergleich läuft nur bei Mikrofonbetrieb.</p>
+    </div>
+  </details>
+</section>
+
+<style>
+.notes{font-size:13px;color:var(--muted)}
+.notes ul{margin:6px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
+.notes b{color:var(--ink);font-weight:600}
+footer{font-size:12px;color:var(--muted);text-align:center}
+</style>
+<section class="card notes">
+  <b>Hinweise</b>
+  <ul>
+    <li>Uhr direkt auf das Mikrofon legen (meist an der Unterkante), Krone zum Mikrofon, ruhiger Raum.</li>
+    <li>Die Erkennung braucht 6 Sekunden. Fangbereich etwa ±300 s/Tag.</li>
+    <li>Aufnahmen: WAV ist am besten, MP3 und M4A gehen auch. Bis etwa 10 Minuten Länge.</li>
+    <li>Die Amplitude der Unruh wird nicht gemessen. Der Abfallfehler stammt aus dem Vergleich der Klangbilder von Tick und Tack und ist ein Näherungswert.</li>
+    <li>In mehreren Lagen messen: Zifferblatt oben, unten, Krone unten.</li>
+  </ul>
+</section>
+<footer>Zeitwaage Rev A</footer>
+</main>
+
+<script>
+/*CORE-START*/
+const BEATS=[36000,28800,25200,21600,19800,18000,14400,3600];
+function rng(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+// Simulierte Uhr: je Tick drei Teilgeraeusche (Ausloesung, Impuls, Fall) als abklingende Rauschimpulse.
+function synthWatch(fs,dur,bph,rate,beatMs,seed){
+  const N=Math.floor(fs*dur),x=new Float32Array(N),r=rng(seed);
+  for(let n=0;n<N;n++)x[n]=0.02*(r()*2-1)+0.1*Math.sin(2*Math.PI*50*n/fs);
+  const T=3600/bph/(1+rate/86400),tau=0.0005,sub=[0,0.0035,0.009],amp=[[0.2,0.45,1],[0.25,0.35,0.85]];
+  for(let k=0;;k++){
+    const t0=0.05+k*T+(k&1?beatMs/1000:0)+(r()-0.5)*4e-5;
+    if(t0>dur-0.03)break;
+    for(let s=0;s<3;s++){
+      const ts=t0+sub[s],n0=Math.ceil(ts*fs),n1=Math.min(N,n0+Math.floor(0.004*fs));
+      for(let n=n0;n<n1;n++)x[n]+=amp[k&1][s]*Math.exp(-(n/fs-ts)/tau)*(r()*2-1);
+    }
+  }
+  return x;
+}
+function parab(a,b,c){const d=a-2*b+c;return d<0?0.5*(a-c)/d:0}
+
+class Analyzer{
+  constructor(fs,forceBph,cal){
+    this.fs=fs;this.D=Math.max(1,Math.round(fs/6000));this.fe=fs/this.D;
+    this.forceBph=forceBph||0;this.cal=cal||0;
+    const w=2*Math.PI*1500/fs,cs=Math.cos(w),al=Math.sin(w)/(2*0.7071),a0=1+al;
+    this.b0=(1+cs)/2/a0;this.b1=-(1+cs)/a0;this.b2=this.b0;this.a1=-2*cs/a0;this.a2=(1-al)/a0;
+    this.x1=0;this.x2=0;this.y1=0;this.y2=0;this.acc=0;this.accN=0;
+    this.env=new Float32Array(1<<17);this.envLen=0;this.envBase=0;
+    this.S=Math.round(0.004*this.fe);this.acqN=Math.round(6*this.fe);
+    this.state='acq';this.run=0;this.failed=0;this.bph=0;this.Tn=0;this.beatMs=null;this.lagB=0;
+    this.ticks=[];this.intervals=[];this.nValid=0;this.nAll=0;this.rho=0;this.iv=null;this.ref=null;this.lastM=0;
+  }
+  get elapsed(){return (this.envBase+this.envLen)/this.fe}
+  push(x){
+    let x1=this.x1,x2=this.x2,y1=this.y1,y2=this.y2,acc=this.acc,accN=this.accN;
+    const b0=this.b0,b1=this.b1,b2=this.b2,a1=this.a1,a2=this.a2,D=this.D;
+    for(let i=0;i<x.length;i++){
+      const v=x[i],y=b0*v+b1*x1+b2*x2-a1*y1-a2*y2;
+      x2=x1;x1=v;y2=y1;y1=y;
+      acc+=y<0?-y:y;
+      if(++accN===D){
+        if(this.envLen===this.env.length){const e=new Float32Array(this.env.length*2);e.set(this.env);this.env=e}
+        this.env[this.envLen++]=acc/D;acc=0;accN=0;
+      }
+    }
+    this.x1=x1;this.x2=x2;this.y1=y1;this.y2=y2;this.acc=acc;this.accN=accN;
+    this.process();
+  }
+  drop(n){
+    if(n<=0)return;n=Math.min(n,this.envLen);
+    this.env.copyWithin(0,n,this.envLen);this.envLen-=n;this.envBase+=n;
+  }
+  process(){
+    for(;;){
+      if(this.state==='acq'){
+        if(this.envLen<this.acqN)return;
+        if(this.acquire())this.state='track';
+        else{this.failed++;this.drop(Math.round(2*this.fe))}
+      }else{
+        const need=Math.round(this.wPred)+this.W+this.S+2;
+        if(need>this.envBase+this.envLen){
+          const d=Math.round(this.wPred)-this.S-4-this.envBase;
+          if(d>8192)this.drop(d);
+          return;
+        }
+        this.tick();
+      }
+    }
+  }
+  acquire(){
+    const e=this.env,N=this.acqN,fe=this.fe;
+    let mu=0;for(let n=0;n<N;n++)mu+=e[n];mu/=N;
+    // Grob: Autokorrelation der auf 1,3 ms verdichteten Huellkurve bei den Kandidaten-Perioden
+    const C=8,M=Math.floor(N/C),c=new Float64Array(M);let en=0;
+    for(let i=0;i<M;i++){let s=0;for(let j=0;j<C;j++)s+=e[i*C+j];c[i]=s-mu*C;en+=c[i]*c[i]}
+    if(en<=0)return false;
+    const cands=this.forceBph?[this.forceBph]:BEATS;let rmax=0;const rs=[];
+    for(const bph of cands){
+      const Lf=3600/bph*fe/C;let best=-1;
+      for(let L=Math.floor(Lf)-1;L<=Math.ceil(Lf)+1;L++){
+        let s=0;for(let i=0;i+L<M;i++)s+=c[i]*c[i+L];
+        const r=s/(en*(M-L)/M);if(r>best)best=r;
+      }
+      rs.push(best);if(best>rmax)rmax=best;
+    }
+    if(rmax<0.2)return false;
+    let bph=0;
+    for(let i=0;i<cands.length;i++)if(rs[i]>=0.45*rmax&&cands[i]>bph)bph=cands[i];
+    const T0=3600/bph,Tn=T0*fe;
+    // Fein: tatsaechliche Periode aus der Autokorrelation bei etwa 1,5 s Versatz
+    const m=Math.max(1,Math.round(1.5/(2*T0))),Lq=2*m*Tn,h=Math.ceil(Lq*0.004)+2,Lc=Math.round(Lq);
+    const R=new Float64Array(2*h+1);let bi=0;
+    for(let q=0;q<=2*h;q++){
+      const L=Lc-h+q;let s=0;
+      for(let n=0;n+L<N;n++)s+=(e[n]-mu)*(e[n+L]-mu);
+      R[q]=s/(N-L);if(R[q]>R[bi])bi=q;
+    }
+    let Lr=Lc-h+bi;if(bi>0&&bi<2*h)Lr+=parab(R[bi-1],R[bi],R[bi+1]);
+    const Tp=Lr/(2*m);
+    // Falten ueber ein Tick-Tack-Paar ergibt die Vorlagen
+    const W=Math.round(Tp),P2=2*W,F=new Float64Array(P2),cnt=new Float64Array(P2);
+    for(let n=0;n<N;n++){const ph=n/(2*Tp),j=Math.min(P2-1,Math.floor((ph-Math.floor(ph))*P2));F[j]+=e[n];cnt[j]++}
+    for(let j=0;j<P2;j++)F[j]=cnt[j]?F[j]/cnt[j]:0;
+    const med=Float64Array.from(F).sort()[P2>>1];
+    for(let j=0;j<P2;j++)F[j]-=med;
+    const sw=Math.max(1,Math.round(0.003*fe));let jm=0,bs=-1e99,run=0;
+    for(let j=0;j<sw;j++)run+=Math.abs(F[j]);
+    for(let j=0;j<P2;j++){
+      if(run>bs){bs=run;jm=(j+(sw>>1))%P2}
+      run+=Math.abs(F[(j+sw)%P2])-Math.abs(F[j]);
+    }
+    const o=((jm-(W>>1))%P2+P2)%P2;
+    const KA=new Float64Array(W),KB=new Float64Array(W);
+    for(let j=0;j<W;j++){KA[j]=F[(o+j)%P2];KB[j]=F[(o+W+j)%P2]}
+    // Abfallfehler: Versatz, bei dem Tack am besten auf Tick passt
+    const Lb=Math.round(W/4),X=new Float64Array(2*Lb+1);let xi=0;
+    for(let q=0;q<=2*Lb;q++){
+      const l=q-Lb;let s=0;
+      for(let j=Math.max(0,-l);j<W&&j+l<W;j++)s+=KA[j]*KB[j+l];
+      X[q]=s;if(s>X[xi])xi=q;
+    }
+    let lag=xi-Lb;if(xi>0&&xi<2*Lb)lag+=parab(X[xi-1],X[xi],X[xi+1]);
+    let ma=0,mb=0;for(let j=0;j<W;j++){ma+=KA[j];mb+=KB[j]}ma/=W;mb/=W;
+    let ea=0,eb=0;for(let j=0;j<W;j++){KA[j]-=ma;KB[j]-=mb;ea+=KA[j]*KA[j];eb+=KB[j]*KB[j]}
+    if(ea<=0||eb<=0)return false;
+    this.KA=KA;this.KB=KB;this.EA=ea;this.EB=eb;this.W=W;
+    this.bph=bph;this.T0=T0;this.Tn=Tn;this.lagB=lag;this.beatMs=Math.abs(lag)/fe*1000;
+    const n0=this.envBase+o*(2*Tp/P2);let k=0;
+    while(Math.round(n0+k*Tp)-this.S<this.envBase+1)k++;
+    this.k=k;this.wPred=n0+k*Tp;this.TpEst=Tp;this.lost=0;this.ref=null;this.iv=null;
+    return true;
+  }
+  tick(){
+    const S=this.S,W=this.W,odd=this.k&1,K=odd?this.KB:this.KA,EK=odd?this.EB:this.EA;
+    const e=this.env,b=Math.round(this.wPred)-this.envBase;
+    let bl=0,bc=-1e99;const cc=new Float64Array(2*S+1);
+    for(let l=-S;l<=S;l++){
+      let s=0;const o=b+l;
+      for(let j=0;j<W;j++)s+=K[j]*e[o+j];
+      cc[l+S]=s;if(s>bc){bc=s;bl=l}
+    }
+    let valid=bl>-S&&bl<S,rho=0,m=this.wPred;
+    if(valid){
+      const o=b+bl;let mu=0;for(let j=0;j<W;j++)mu+=e[o+j];mu/=W;
+      let ew=0;for(let j=0;j<W;j++){const d=e[o+j]-mu;ew+=d*d}
+      rho=ew>0?bc/Math.sqrt(EK*ew):0;
+      valid=rho>=0.3;
+      m=b+this.envBase+bl+parab(cc[bl+S-1],cc[bl+S],cc[bl+S+1]);
+    }
+    this.nAll++;
+    if(valid){
+      const err=m-this.wPred;
+      this.TpEst+=0.03*err;
+      const lo=this.Tn*0.995,hi=this.Tn*1.005;
+      if(this.TpEst<lo)this.TpEst=lo;if(this.TpEst>hi)this.TpEst=hi;
+      this.wPred=this.wPred+0.5*err+this.TpEst;
+      this.lost=0;this.nValid++;this.rho+=0.05*(rho-this.rho);if(this.nValid===1)this.rho=rho;
+      this.record(this.k,m);
+    }else{
+      this.wPred+=this.TpEst;
+      if(++this.lost>Math.max(12,Math.ceil(4/this.T0))){
+        this.closeInterval(false);this.state='acq';this.drop(this.envLen);this.run++;this.k=0;return;
+      }
+    }
+    this.k++;
+  }
+  record(k,m){
+    if(!this.ref)this.ref={k,m};
+    this.lastM=m;
+    this.ticks.push({k,m,run:this.run});
+    if(this.ticks.length>2400)this.ticks.splice(0,400);
+    if(!this.iv)this.iv={n:0,mk:0,mm:0,ckk:0,ckm:0,k0:k,m0:m,last:m};
+    const v=this.iv,dk=(k-v.k0)-v.mk,dm=(m-v.m0)-v.mm;
+    v.n++;v.mk+=dk/v.n;v.mm+=dm/v.n;v.ckk+=dk*((k-v.k0)-v.mk);v.ckm+=dk*((m-v.m0)-v.mm);v.last=m;
+    if(m-v.m0>=10*this.fe)this.closeInterval(false);
+  }
+  closeInterval(final){
+    const v=this.iv;this.iv=null;
+    if(!v||v.n<8||v.ckk<=0)return;
+    const span=v.last-v.m0;
+    if(v.n<0.5*span/this.Tn)return;
+    if(final&&span<3*this.fe)return;
+    if(!final&&span<5*this.fe)return;
+    this.intervals.push({t:(v.m0+v.last)/2/this.fe,b:v.ckm/v.ckk,n:v.n});
+  }
+  finish(){this.closeInterval(true)}
+  rateOf(b){return 86400*(this.Tn*(1+this.cal*1e-6)/b-1)}
+  current(){
+    const t=this.ticks;if(!t.length||this.state!=='track')return null;
+    const lim=this.lastM-30*this.fe;let i=t.length;
+    while(i>0&&t[i-1].run===this.run&&t[i-1].m>=lim)i--;
+    const n=t.length-i;if(n<8)return null;
+    const k0=t[i].k,m0=t[i].m;if(t[t.length-1].m-m0<2*this.fe)return null;
+    let sk=0,sm=0;for(let j=i;j<t.length;j++){sk+=t[j].k-k0;sm+=t[j].m-m0}sk/=n;sm/=n;
+    let ckk=0,ckm=0,cmm=0;
+    for(let j=i;j<t.length;j++){const a=t[j].k-k0-sk,c=t[j].m-m0-sm;ckk+=a*a;ckm+=a*c;cmm+=c*c}
+    const b=ckm/ckk,res=Math.max(0,cmm-b*ckm),se=Math.sqrt(res/(n-2)/ckk);
+    return{b,rate:this.rateOf(b),se:86400*se/b,span:(t[t.length-1].m-m0)/this.fe,n};
+  }
+  mean(){
+    const v=this.intervals;if(!v.length)return null;
+    let w=0,s=0,sb=0;for(const p of v){w+=p.n;s+=p.n*this.rateOf(p.b);sb+=p.n*p.b}
+    const mean=s/w;let q=0;for(const p of v){const d=this.rateOf(p.b)-mean;q+=p.n*d*d}
+    return{rate:mean,b:sb/w,sem:v.length>=3?Math.sqrt(q/w/(v.length-1)):null,n:v.length};
+  }
+}
+/*CORE-END*/
+
+const $=id=>document.getElementById(id);
+const AC=window.AudioContext||window.webkitAudioContext;
+let an=null,mode='idle',job=0,srcNote='',done=false;
+let ctx=null,stream=null,node=null,timer=null,wake=null,liveT0=0,liveTn=0,liveN=0;
+
+function fmt(v,d){return (v<0?'−':'+')+Math.abs(v).toFixed(d).replace('.',',')}
+function num(v,d){return v.toFixed(d).replace('.',',')}
+function getCal(){const v=parseFloat($('cal').value);return isFinite(v)?v:0}
+function setCal(v){$('cal').value=(Math.round(v*10)/10).toFixed(1);if(an)an.cal=getCal();try{localStorage.setItem('zeitwaage.cal',$('cal').value)}catch(e){}render()}
+function say(t){$('msg').textContent=t||''}
+function css(n){return getComputedStyle(document.documentElement).getPropertyValue(n).trim()}
+
+function prep(cv){
+  const r=cv.getBoundingClientRect(),d=window.devicePixelRatio||1,w=Math.max(50,r.width),h=Math.max(50,r.height);
+  if(cv.width!==Math.round(w*d)||cv.height!==Math.round(h*d)){cv.width=Math.round(w*d);cv.height=Math.round(h*d)}
+  const g=cv.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);
+  g.fillStyle=css('--bg');g.fillRect(0,0,w,h);g.font='11px '+css('--body');
+  return{g,w,h};
+}
+function drawStrip(){
+  const{g,w,h}=prep($('strip')),span=8,L=30,R=6,T=6,B=16,pw=w-L-R,ph=h-T-B;
+  g.strokeStyle=css('--line');g.fillStyle=css('--muted');g.lineWidth=1;g.textBaseline='middle';g.textAlign='right';
+  for(let v=-4;v<=4;v+=2){const y=T+ph*(1-(v+4)/span);g.beginPath();g.moveTo(L,y+.5);g.lineTo(w-R,y+.5);g.stroke();g.fillText((v>0?'+':v<0?'−':'')+Math.abs(v),L-5,y)}
+  g.textAlign='left';g.textBaseline='alphabetic';g.fillText('ms',2,h-4);
+  g.textAlign='right';g.fillText('jetzt',w-R,h-4);g.textAlign='left';g.fillText('vor 60 s',L,h-4);
+  if(!an||!an.ref||an.state!=='track')return;
+  const fe=an.fe,Tc=an.Tn*(1+an.cal*1e-6),end=an.lastM,lb=an.lagB/fe*1000,ca=css('--accent'),cb=css('--tock');
+  for(let i=an.ticks.length-1;i>=0;i--){
+    const t=an.ticks[i];if(t.run!==an.run)break;
+    const age=(end-t.m)/fe;if(age>60)break;
+    let dev=((t.k-an.ref.k)*Tc-(t.m-an.ref.m))/fe*1000-((t.k&1)?lb:0);
+    dev=((dev+4)%span+span)%span-4;
+    g.fillStyle=(t.k&1)?cb:ca;
+    g.fillRect(L+pw*(1-age/60)-1,T+ph*(1-(dev+4)/span)-1,2,2);
+  }
+}
+function drawLong(){
+  const{g,w,h}=prep($('long')),L=38,R=10,T=8,B=18,pw=w-L-R,ph=h-T-B;
+  g.fillStyle=css('--muted');
+  const v=an?an.intervals:[];
+  if(v.length<2){g.textAlign='center';g.textBaseline='middle';g.fillText('Der Verlauf erscheint nach etwa 30 Sekunden Messung.',w/2,h/2);return}
+  const rs=v.map(p=>an.rateOf(p.b));let lo=Math.min(...rs),hi=Math.max(...rs);
+  const mid=(lo+hi)/2,half=Math.max(1,(hi-lo)/2*1.25);lo=mid-half;hi=mid+half;
+  const t0=v[0].t,t1=v[v.length-1].t,X=t=>L+pw*(t-t0)/(t1-t0),Y=r=>T+ph*(1-(r-lo)/(hi-lo));
+  g.strokeStyle=css('--line');g.lineWidth=1;g.textAlign='right';g.textBaseline='middle';
+  for(let i=0;i<=4;i++){const r=lo+(hi-lo)*i/4,y=Y(r);g.beginPath();g.moveTo(L,y+.5);g.lineTo(w-R,y+.5);g.stroke();g.fillText(fmt(r,half<5?1:0),L-5,y)}
+  g.textBaseline='alphabetic';g.textAlign='left';
+  const lab=s=>s<120?num(s,0)+' s':num(s/60,1)+' min';
+  g.fillText(lab(t0),L,h-4);g.textAlign='right';g.fillText(lab(t1),w-R,h-4);
+  const ca=css('--accent');
+  g.beginPath();v.forEach((p,i)=>{const x=X(p.t),y=Y(rs[i]);i?g.lineTo(x,y):g.moveTo(x,y)});
+  g.strokeStyle=ca;g.lineWidth=1.5;g.stroke();
+  g.lineTo(X(t1),T+ph);g.lineTo(X(t0),T+ph);g.closePath();g.globalAlpha=.12;g.fillStyle=ca;g.fill();g.globalAlpha=1;
+  g.beginPath();g.arc(X(t1),Y(rs[rs.length-1]),3.5,0,7);g.fillStyle=ca;g.fill();
+}
+function render(){
+  const st=$('status');let txt='Bereit',s='';
+  if(an){
+    if(done){txt='Auswertung fertig';s=an.nValid?'good':'warn'}
+    else if(an.state==='track'){txt='Messung läuft';s='good'}
+    else if(an.failed>0||an.run>0){txt='Kein Ticken erkannt';s='warn'}
+    else txt='Suche Ticken …';
+  }
+  st.textContent=txt;st.dataset.s=s;$('src').textContent=srcNote;
+  const cur=an&&an.current(),mean=an&&an.mean();
+  const show=cur||(done&&mean?{rate:mean.rate,se:mean.sem,span:null}:null);
+  if(show){
+    $('rate').innerHTML=fmt(show.rate,1)+' <small>s/Tag</small>';
+    $('rateSub').textContent=(show.se!=null?'± '+num(show.se,2)+' s/Tag':'')+(show.span?' · '+num(show.span,0)+' s Fenster':' · Mittel der Aufnahme');
+  }else{$('rate').textContent='–';$('rateSub').textContent=an&&!done?'Erkennung braucht 6 Sekunden':' '}
+  if(mean){$('mean').textContent=fmt(mean.rate,1)+' s/d';$('meanSub').textContent=(mean.sem!=null?'± '+num(mean.sem,2)+' · ':'')+num(mean.n*10/60,1)+' min'}
+  else{$('mean').textContent='–';$('meanSub').textContent=' '}
+  if(an&&an.bph){
+    $('bph').textContent=an.bph.toLocaleString('de-AT')+' A/h';$('bphSub').textContent=an.forceBph?'fest eingestellt':'automatisch erkannt';
+    $('beat').textContent=num(an.beatMs,1)+' ms';
+    $('sig').textContent=an.nAll?Math.round(100*an.nValid/an.nAll)+' %':'–';
+    $('sigSub').textContent='Ticks erkannt · Güte '+num(an.rho,2);
+  }else{for(const i of['bph','beat','sig'])$(i).textContent='–';$('bphSub').textContent=' ';$('sigSub').textContent=' '}
+  if(mode==='live'&&liveN>0){
+    const el=(liveTn-liveT0)/1000;
+    if(el>60){const ppm=(liveN/an.fs/el-1)*1e6,unc=0.03/el*1e6;
+      $('sys').textContent='Audio-Takt gegen Systemuhr: '+fmt(ppm,1)+' ppm, ± '+num(unc,1)+' nach '+num(el/60,0)+' min';
+      $('bSys').disabled=el<600;$('bSys').dataset.ppm=ppm}
+    else $('sys').textContent='Systemuhr-Vergleich: erste Schätzung nach einer Minute.';
+  }
+  drawStrip();drawLong();
+}
+
+async function feed(x,fs,tok){
+  an=new Analyzer(fs,+$('selBph').value,getCal());done=false;
+  const step=Math.round(fs*2);
+  for(let i=0;i<x.length;i+=step){
+    if(tok!==job)return;
+    an.push(x.subarray(i,Math.min(x.length,i+step)));render();
+    await new Promise(r=>setTimeout(r,0));
+  }
+  if(tok!==job)return;
+  an.finish();done=true;render();
+  if(!an.nValid)say('In der Aufnahme wurde kein Ticken gefunden. Die Uhr näher ans Mikrofon legen, oder die Schlagzahl fest einstellen.');
+}
+function stopLive(){
+  if(timer){clearInterval(timer);timer=null}
+  if(node){try{node.disconnect()}catch(e){}node=null}
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+  if(ctx){try{ctx.close()}catch(e){}ctx=null}
+  if(wake){try{wake.release()}catch(e){}wake=null}
+  $('bStop').disabled=true;$('bSys').disabled=true;
+}
+function halt(){job++;if(mode==='live'&&an){an.finish();done=true}stopLive();mode='idle'}
+
+const tapSrc="class Tap extends AudioWorkletProcessor{constructor(){super();this.b=new Float32Array(2048);this.n=0}"+
+"process(i){const c=i[0]&&i[0][0];if(c){for(let k=0;k<c.length;k++){this.b[this.n++]=c[k];if(this.n===2048){this.port.postMessage(this.b);this.b=new Float32Array(2048);this.n=0}}}return true}}"+
+"registerProcessor('tap',Tap)";
+function onChunk(c){
+  if(mode!=='live'||!an)return;
+  const now=Date.now();
+  if(!liveT0){liveT0=now;liveN=0}else liveN+=c.length;
+  liveTn=now;an.push(c);
+}
+async function startLive(){
+  halt();say('');
+  const blocked='Das Mikrofon ist hier nicht verfügbar. In der Claude-Ansicht ist es gesperrt. Lade stattdessen eine Aufnahme, oder öffne diese Seite als HTML-Datei über https vom eigenen Webspace.';
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||!AC){say(blocked);return}
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}})}
+  catch(e){say(blocked+' ('+(e&&e.name||'Fehler')+')');return}
+  try{
+    ctx=new AC();await ctx.resume();
+    an=new Analyzer(ctx.sampleRate,+$('selBph').value,getCal());done=false;srcNote='';mode='live';liveT0=0;liveN=0;
+    const src=ctx.createMediaStreamSource(stream);let ok=false;
+    if(ctx.audioWorklet){
+      try{
+        await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([tapSrc],{type:'application/javascript'})));
+        node=new AudioWorkletNode(ctx,'tap',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1]});
+        node.port.onmessage=e=>onChunk(e.data);ok=true;
+      }catch(e){}
+    }
+    if(!ok){node=ctx.createScriptProcessor(4096,1,1);node.onaudioprocess=e=>onChunk(new Float32Array(e.inputBuffer.getChannelData(0)))}
+    const mute=ctx.createGain();mute.gain.value=0;src.connect(node);node.connect(mute);mute.connect(ctx.destination);
+    try{wake=await navigator.wakeLock.request('screen')}catch(e){}
+    $('bStop').disabled=false;timer=setInterval(render,250);render();
+  }catch(e){stopLive();mode='idle';say('Die Audioaufnahme ließ sich nicht starten: '+(e&&e.message||e))}
+}
+async function loadFile(f){
+  halt();say('');const tok=job;
+  if(!AC){say('Dieser Browser kann keine Audiodateien dekodieren.');return}
+  $('status').textContent='Lese Datei …';$('status').dataset.s='';
+  let buf;
+  try{const c=new AC();buf=await c.decodeAudioData(await f.arrayBuffer());try{c.close()}catch(e){}}
+  catch(e){say('Die Datei ließ sich nicht lesen. WAV, MP3 oder M4A versuchen.');return}
+  if(tok!==job)return;
+  mode='file';srcNote='';
+  feed(buf.getChannelData(0),buf.sampleRate,tok);
+}
+function demo(){
+  const tok=++job;mode='demo';
+  srcNote='Beispieldaten: simulierte Uhr mit 28 800 A/h, Gang +7,4 s/Tag, Abfallfehler 0,6 ms. Keine echte Messung.';
+  feed(synthWatch(48000,40,28800,7.4,0.6,7),48000,tok);
+}
+
+$('bLive').addEventListener('click',startLive);
+$('bStop').addEventListener('click',()=>{halt();render()});
+$('fIn').addEventListener('change',e=>{const f=e.target.files&&e.target.files[0];if(f)loadFile(f);e.target.value=''});
+$('cal').addEventListener('change',()=>{if(an)an.cal=getCal();try{localStorage.setItem('zeitwaage.cal',$('cal').value)}catch(e){}render()});
+$('bRef').addEventListener('click',()=>{
+  const m=an&&(an.mean()||an.current());
+  if(!m||mode==='demo'){say('Zum Setzen der Referenz muss eine echte Messung mit gültigem Gang vorliegen.');return}
+  say('');setCal((m.b/an.Tn-1)*1e6);
+});
+$('bSys').addEventListener('click',()=>{const p=parseFloat($('bSys').dataset.ppm);if(isFinite(p))setCal(p)});
+window.addEventListener('resize',render);
+try{const c=localStorage.getItem('zeitwaage.cal');if(c!==null&&isFinite(parseFloat(c)))$('cal').value=c}catch(e){}
+demo();
+</script>
+</body>
+</html>
